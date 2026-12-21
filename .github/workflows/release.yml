@@ -79,6 +79,11 @@ jobs:
           test -s TappoHelper.exe
           sha256sum --check --strict SHA256SUMS.txt
           file TappoHelper.exe | grep -E 'PE32\+.*x86-64'
+          objdump -d -M intel TappoHelper.exe > instructions.txt
+          if grep -Eq '\b(ymm|zmm)[0-9]+\b' instructions.txt; then
+            echo 'Unexpected AVX instructions in baseline x64 build'
+            exit 1
+          fi
 
       - name: Publish tagged version
         if: github.event_name == 'push' && github.ref_type == 'tag' && github.event.created && !github.event.deleted

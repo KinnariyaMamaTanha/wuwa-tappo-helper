@@ -3,7 +3,9 @@ $ErrorActionPreference = "Stop"
 Push-Location $PSScriptRoot
 try {
     New-Item -ItemType Directory -Path "build" -Force | Out-Null
-    $flags = @("-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Os", "-s")
+    # Pin the x64 baseline so the builder's AVX-512 features cannot leak into releases.
+    $flags = @("-target", "x86_64-windows-gnu", "-mcpu=baseline",
+               "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Os", "-s")
     $libs = @("-lole32", "-loleaut32", "-luser32", "-luuid", "-lgdi32")
     & $Zig cc @flags tests.c -o build/tests.exe @libs
     if ($LASTEXITCODE) { throw "Cannot compile tests" }
