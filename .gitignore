@@ -1,0 +1,7 @@
+/build/
+.zig-cache/
+zig-out/
+*.exe
+*.obj
+*.pdb
+*.log
