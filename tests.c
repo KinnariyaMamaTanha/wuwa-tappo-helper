@@ -6,13 +6,13 @@
 #include <stdio.h>
 
 /* Simulate the UI and clock waits. This test never calls the live UI driver. */
-static View frames[4];
+static View frames[8];
 static int reads, invokes;
 static bool failed, cancel;
 
 static bool fake_read(Reader *r, HWND w, Snapshot *s) {
     (void)r; (void)w;
-    assert(reads < 4);
+    assert(reads < 8);
     *s = (Snapshot){.pid=1, .view=frames[reads++]};
     return s->view.balance >= 0;
 }
@@ -30,7 +30,7 @@ static bool fake_control(Status status, unsigned delay) {
 
 static Result simulate(History *h, bool inspect) {
     reads = invokes = 0;
-    Driver io = {fake_read, fake_invoke, fake_control};
+    Driver io = {fake_read, fake_invoke, fake_control, NULL, NULL};
     return run_cycle(NULL, h, inspect, (HWND)1, io);
 }
 
@@ -68,8 +68,66 @@ static void test_cycle(void) {
     assert(simulate(&h, false).status == UNREADABLE && invokes == 0);
 }
 
+static int opened, closed;
+static bool open_failure, close_failure, cancel_after_open;
+
+static bool fake_open(HiddenSession *s, Reader *r, HWND w) {
+    (void)r; (void)w;
+    assert(opened == closed);
+    opened++;
+    s->clipped = true;
+    if (cancel_after_open) cancel = true;
+    return !open_failure;
+}
+
+static bool fake_close(HiddenSession *s) {
+    assert(s->clipped && opened == closed + 1);
+    s->clipped = false;
+    closed++;
+    return !close_failure;
+}
+
+static Result simulate_hidden(bool inspect) {
+    History h = {0};
+    reads = invokes = opened = closed = 0;
+    Driver io = {fake_read, fake_invoke, fake_control, fake_open, fake_close};
+    Result result = run_cycle(NULL, &h, inspect, (HWND)1, io);
+    assert(opened == closed);
+    return result;
+}
+
+static void test_hidden(void) {
+    View absent = {.balance=-1};
+    View one = {4000, 1, 0, -1, false};
+    frames[0] = frames[1] = absent;
+    frames[2] = one;
+    frames[3] = absent;
+    frames[4] = (View){3002, 0, 0, -1, false};
+    Result result = simulate_hidden(false);
+    assert(result.hidden && result.status == VERIFIED);
+    assert(opened == 2 && invokes == 1 && reads == 5);
+    assert(simulate_hidden(true).status == AVAILABLE && invokes == 0 && opened == 1);
+    open_failure = true;
+    assert(simulate_hidden(false).status == HIDDEN_WAIT && invokes == 0);
+    open_failure = false;
+    close_failure = true;
+    assert(simulate_hidden(false).status == RESTORE_FAILED && invokes == 1 && reads == 3);
+    close_failure = false;
+    cancel_after_open = true;
+    simulate_hidden(false);
+    assert(invokes == 0 && opened == 1);
+    cancel = cancel_after_open = false;
+    frames[2] = (View){500, 0, 0, -1, false};
+    assert(simulate_hidden(false).status == LOW_BALANCE && invokes == 0);
+    frames[2] = absent;
+    assert(simulate_hidden(false).status == HIDDEN_WAIT && invokes == 0);
+    frames[0] = one;
+    assert(simulate_hidden(true).status == AVAILABLE && !opened && !invokes);
+}
+
 int main(void) {
     test_cycle();
+    test_hidden();
     assert(read_balance(NULL) == -1);
     assert(read_balance(L"") == -1);
     assert(read_balance(L"1234x") == -1);

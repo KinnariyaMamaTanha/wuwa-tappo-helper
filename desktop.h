@@ -103,6 +103,14 @@ done:
     return ok;
 }
 
+static HWND web_view(HWND w) {
+    if (!w) return NULL;
+    HWND web = FindWindowExW(w, NULL, L"WRY_WEBVIEW", NULL);
+    if (web) web = FindWindowExW(web, NULL, L"Chrome_WidgetWin_0", NULL);
+    if (web) web = FindWindowExW(web, NULL, L"Chrome_WidgetWin_1", NULL);
+    return web && IsChild(w, web) ? web : NULL;
+}
+
 static bool snapshot(Reader *r, HWND w, Snapshot *s) {
     *s = (Snapshot){.window=w, .pid=target_pid(w), .view={.balance=-1, .earliest=-1}};
     if (!s->pid) return false;
@@ -111,10 +119,8 @@ static bool snapshot(Reader *r, HWND w, Snapshot *s) {
     bool ok = false;
     int n = 0;
     /* The outer Tauri window can expose an empty tree across integrity levels. */
-    HWND web = FindWindowExW(w, NULL, L"WRY_WEBVIEW", NULL);
-    if (web) web = FindWindowExW(web, NULL, L"Chrome_WidgetWin_0", NULL);
-    if (web) web = FindWindowExW(web, NULL, L"Chrome_WidgetWin_1", NULL);
-    if (!web || !IsChild(w, web)) goto done;
+    HWND web = web_view(w);
+    if (!web) goto done;
     CHECK(COM(r->uia, ElementFromHandle, web, &root));
     if (!root) goto done;
     CHECK(COM(root, FindFirst, TreeScope_Descendants, r->dock, &dock));

@@ -4,7 +4,7 @@ Push-Location $PSScriptRoot
 try {
     New-Item -ItemType Directory -Path "build" -Force | Out-Null
     $flags = @("-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Os", "-s")
-    $libs = @("-lole32", "-loleaut32", "-luser32", "-luuid")
+    $libs = @("-lole32", "-loleaut32", "-luser32", "-luuid", "-lgdi32")
     & $Zig cc @flags tests.c -o build/tests.exe @libs
     if ($LASTEXITCODE) { throw "Cannot compile tests" }
     & .\build\tests.exe

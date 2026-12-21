@@ -3,10 +3,10 @@
 #include <strsafe.h>
 
 #define NAME L"Tappo 宝箱助手"
-enum { TRAY = WM_APP + 1, REPORT, FATAL_ERROR, MENU_PAUSE = 10, MENU_SCAN, MENU_EXIT };
+enum { TRAY = WM_APP + 1, REPORT, FATAL_ERROR, MENU_PAUSE = 10, MENU_SCAN, MENU_EXIT, MENU_F9 };
 static HWND owner;
 static HANDLE wake;
-static LONG paused, stopping;
+static LONG paused, stopping, allow_f9;
 static UINT taskbar_created;
 static NOTIFYICONDATAW icon;
 static wchar_t line[100] = L"正在检查桌宠";
@@ -15,12 +15,14 @@ static bool inspect_only;
 static const wchar_t *const descriptions[] = {
     L"等待桌宠窗口", L"未读到桌宠计数", L"计数不足 1000", L"等待宝箱刷新",
     L"等待动画结束", L"发现宝箱", L"正在核对领取结果", L"已确认领取",
-    L"领取结果未确认", L"按钮调用失败", L"已暂停"
+    L"领取结果未确认", L"按钮调用失败", L"已暂停",
+    L"等待 F9 或桌宠界面可用", L"请检查 F9 显隐状态"
 };
 
 static bool flag(LONG *p) { return InterlockedCompareExchange(p, 0, 0) != 0; }
 
 static bool control(Status state, unsigned ms) {
+    if (state == HIDDEN_WAIT && !flag(&allow_f9)) return false;
     if (flag(&stopping) || flag(&paused)) return false;
     if (state == SUBMITTED) PostMessageW(owner, REPORT, SUBMITTED, 0);
     /* A manual scan must not skip the animation or start another invocation. */
@@ -54,10 +56,15 @@ static DWORD WINAPI worker(void *arg) {
             WaitForSingleObject(wake, INFINITE);
             continue;
         }
-        Result r = cycle(&reader, &history, inspect_only, control);
+        Result r = cycle(&reader, &history, inspect_only, flag(&allow_f9), control);
+        if (r.status == RESTORE_FAILED) {
+            InterlockedExchange(&allow_f9, 0);
+            InterlockedExchange(&paused, 1);
+        }
         if (inspect_only && r.status == AVAILABLE) r.delay = 60;
         if (flag(&stopping)) break;
-        PostMessageW(owner, REPORT, r.status, MAKELPARAM(r.delay, history.total));
+        PostMessageW(owner, REPORT, r.status | (r.hidden ? 0x100 : 0),
+                     MAKELPARAM(r.delay, history.total));
         WaitForSingleObject(wake, r.delay * 1000);
     }
     close_reader(&reader);
@@ -99,12 +106,14 @@ static void menu(HWND hwnd) {
     if (!m) return;
     bool held = flag(&paused);
     wchar_t summary[72];
-    StringCchPrintfW(summary, ARRAYSIZE(summary), NAME L"%ls    已确认 %u 箱",
+    StringCchPrintfW(summary, ARRAYSIZE(summary), NAME L" 0.2.0%ls    已确认 %u 箱",
                      inspect_only ? L"（只读）" : L"", total);
     AppendMenuW(m, MF_GRAYED, 0, summary);
     AppendMenuW(m, MF_GRAYED, 0, held ? descriptions[PAUSED] : line);
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     AppendMenuW(m, MF_STRING, MENU_PAUSE, held ? L"继续" : L"暂停");
+    if (!inspect_only)
+        AppendMenuW(m, flag(&allow_f9) ? MF_CHECKED : MF_STRING, MENU_F9, L"F9 隐藏时自动领取");
     AppendMenuW(m, held ? MF_GRAYED : MF_STRING, MENU_SCAN, inspect_only ? L"立即检查" : L"立即检查并领取");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     AppendMenuW(m, MF_STRING, MENU_EXIT, L"退出助手");
@@ -119,6 +128,9 @@ static void menu(HWND hwnd) {
         StringCchCopyW(line, ARRAYSIZE(line), L"正在检查桌宠");
         refresh(NIM_MODIFY);
         SetEvent(wake);
+    } else if (id == MENU_F9) {
+        InterlockedExchange(&allow_f9, !flag(&allow_f9));
+        SetEvent(wake);
     } else if (id == MENU_EXIT) DestroyWindow(hwnd);
 }
 
@@ -132,7 +144,18 @@ static LRESULT CALLBACK events(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (lp == WM_LBUTTONUP || lp == WM_RBUTTONUP) menu(hwnd);
             return 0;
         case REPORT: {
+            bool hidden = (wp & 0x100) != 0;
+            wp &= 0xff;
             if (wp >= ARRAYSIZE(descriptions)) return 0;
+            if (wp == RESTORE_FAILED) {
+                icon.uFlags |= NIF_INFO;
+                icon.dwInfoFlags = NIIF_WARNING;
+                StringCchCopyW(icon.szInfoTitle, ARRAYSIZE(icon.szInfoTitle), L"助手已暂停");
+                StringCchCopyW(icon.szInfo, ARRAYSIZE(icon.szInfo),
+                               L"未能确认 F9 切换结果。请检查桌宠显隐和快捷键，再从托盘继续。");
+                Shell_NotifyIconW(NIM_MODIFY, &icon);
+                icon.uFlags &= ~NIF_INFO;
+            }
             if (wp == SUBMITTED) StringCchCopyW(line, ARRAYSIZE(line), descriptions[wp]);
             else {
                 total = HIWORD(lp);
@@ -144,8 +167,9 @@ static LRESULT CALLBACK events(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 ticks.QuadPart += LOWORD(lp) * 10000000ULL;
                 ft = (FILETIME){ticks.LowPart, ticks.HighPart};
                 FileTimeToSystemTime(&ft, &when);
-                StringCchPrintfW(line, ARRAYSIZE(line), L"%ls · %02u:%02u:%02u 再检查",
-                                 descriptions[wp], when.wHour, when.wMinute, when.wSecond);
+                StringCchPrintfW(line, ARRAYSIZE(line), L"%ls%ls · %02u:%02u:%02u 再检查",
+                                 hidden ? L"F9 · " : L"", descriptions[wp],
+                                 when.wHour, when.wMinute, when.wSecond);
             }
             refresh(NIM_MODIFY);
             return 0;
@@ -166,8 +190,9 @@ static LRESULT CALLBACK events(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
 int WINAPI WinMain(HINSTANCE inst, HINSTANCE previous, LPSTR cmd, int show) {
     (void)previous; (void)show;
-    if (*cmd && strcmp(cmd, "--inspect")) return 1;
-    inspect_only = *cmd != 0;
+    if (*cmd && strcmp(cmd, "--inspect") && strcmp(cmd, "--visible-only")) return 1;
+    inspect_only = !strcmp(cmd, "--inspect");
+    allow_f9 = !*cmd;
     HANDLE lock = CreateMutexW(NULL, FALSE, inspect_only ? L"Local\\TappoHelperInspect" : L"Local\\TappoHelperSingle");
     if (!lock || GetLastError() == ERROR_ALREADY_EXISTS) {
         MessageBoxW(NULL, L"助手已在运行，或检查程序尚未退出。", NAME, MB_ICONINFORMATION);
@@ -201,7 +226,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE previous, LPSTR cmd, int show) {
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
-    if (WaitForSingleObject(thread, 3000) != WAIT_OBJECT_0) return 6;
+    /* Let the worker unwind any temporary window clip before exiting. */
+    if (WaitForSingleObject(thread, INFINITE) != WAIT_OBJECT_0) return 6;
     CloseHandle(thread);
     CloseHandle(wake);
     DestroyIcon(icon.hIcon);
