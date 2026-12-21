@@ -48,6 +48,24 @@
 
 运行命令行检查前请退出自动领取实例。检查工具与自动领取实例共用互斥锁。模拟测试不访问实际桌宠。
 
+## 使用 GitHub Actions
+
+在 [Windows build and release](https://github.com/KinnariyaMamaTanha/wuwa-tappo-helper/actions/workflows/release.yml) 页面点击 **Run workflow**，选中 `main` 后运行。运行成功后，从页面底部的 **Artifacts** 下载 `TappoHelper-Windows-x64`，解压即可得到程序和校验文件。手动构建保留 7 天，不创建 Release。
+
+正式发布时，在包含工作流的目标提交上创建并推送新标签。以 `v0.1.1` 为例，先确认本地 `main` 指向准备发布的提交。
+
+```powershell
+git switch main
+git pull --ff-only
+git log -1 --oneline
+git tag -a v0.1.1 -m "Tappo 宝箱助手 v0.1.1"
+git push origin v0.1.1
+```
+
+只有新建并推送 `v主版本.次版本.修订号` 格式的标签才会发布。工作流在 Windows 上校验 Zig、执行测试并编译，在 Linux 上重新下载构建产物、核对 SHA-256 和程序架构，然后创建 [Release](https://github.com/KinnariyaMamaTanha/wuwa-tappo-helper/releases)。普通分支推送不会触发此流程。
+
+如果运行失败，打开失败的步骤查看日志。网络问题可以在原运行页面选择 **Re-run all jobs**。如果需要修改源码，请提交修复并使用新的版本号，保留已有标签和发行版。
+
 ## 代码结构
 
 - `desktop.h` 负责进程和窗口验证、控件缓存与调用。

@@ -1,0 +1,98 @@
+name: Windows build and release
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tappo-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Test and build Windows x64
+    if: github.event_name == 'workflow_dispatch' || (github.event.created && !github.event.deleted)
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download and verify Zig 0.14.1
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $folder = 'zig-x86_64-windows-0.14.1'
+          $archive = Join-Path $env:RUNNER_TEMP 'zig.zip'
+          $expected = '554f5378228923ffd558eac35e21af020c73789d87afeabf4bfd16f2e6feed2c'
+          curl.exe -fsSL --retry 3 --max-time 180 -o $archive "https://ziglang.org/download/0.14.1/$folder.zip"
+          if ($LASTEXITCODE -or (Get-FileHash $archive -Algorithm SHA256).Hash -ne $expected) {
+            throw 'Zig download or SHA-256 verification failed'
+          }
+          tar.exe -xf $archive -C $env:RUNNER_TEMP
+          if ($LASTEXITCODE) { throw 'Cannot extract Zig' }
+          "ZIG_EXE=$env:RUNNER_TEMP\$folder\zig.exe" >> $env:GITHUB_ENV
+
+      - name: Run simulated tests and compile
+        shell: pwsh
+        run: .\build.ps1 -Zig $env:ZIG_EXE
+
+      - name: Generate SHA-256 checksum
+        shell: pwsh
+        working-directory: build
+        run: |
+          $hash = (Get-FileHash TappoHelper.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  TappoHelper.exe`n" | Set-Content SHA256SUMS.txt -Encoding ascii -NoNewline
+          "TappoHelper.exe SHA-256: $hash" >> $env:GITHUB_STEP_SUMMARY
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: TappoHelper-Windows-x64
+          path: |
+            build/TappoHelper.exe
+            build/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
+  release:
+    name: Verify files and publish on tag push
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: TappoHelper-Windows-x64
+
+      - name: Check downloaded files
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s TappoHelper.exe
+          sha256sum --check --strict SHA256SUMS.txt
+          file TappoHelper.exe | grep -E 'PE32\+.*x86-64'
+
+      - name: Publish tagged version
+        if: github.event_name == 'push' && github.ref_type == 'tag' && github.event.created && !github.event.deleted
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          actual=$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)
+          [[ "$actual" == "$GITHUB_SHA" ]] || { echo 'Tag moved since build'; exit 1; }
+          gh release create "$TAG" TappoHelper.exe SHA256SUMS.txt \
+            --repo "$GH_REPO" --verify-tag --generate-notes \
+            --title "Tappo 宝箱助手 $TAG" \
+            --notes 'Windows x64 请下载 TappoHelper.exe，双击即开始自动领取。校验值见 SHA256SUMS.txt。'
